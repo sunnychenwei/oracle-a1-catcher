@@ -1,0 +1,65 @@
+name: Oracle Cloud A1 Auto-Create
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'  # 每5分钟运行一次
+  workflow_dispatch:  # 手动触发
+
+jobs:
+  check-and-create:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure OCI CLI
+        run: |
+          # 安装 OCI CLI
+          bash -c "$(curl -sL https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh)"
+          echo "${{ secrets.OCI_PRIVATE_KEY }}" > /tmp/oci_api_key.pem
+          chmod 600 /tmp/oci_api_key.pem
+
+          # 配置 OCI
+          oci setup config --user "${{ secrets.OCI_USER_OCID }}" \
+            --tenancy "${{ secrets.OCI_TENANCY_OCID }}" \
+            --region "${{ secrets.OCI_REGION }}" \
+            --fingerprint "${{ secrets.OCI_FINGERPRINT }}" \
+            --private-key-file /tmp/oci_api_key.pem \
+            --generate-ssh-key \
+            --ssh-public-key-file /tmp/ssh_public_key \
+            --ssh-private-key-file /tmp/ssh_private_key
+
+      - name: Check capacity and create instance
+        id: create-instance
+        run: |
+          # 检查可用性域容量
+          echo "Checking capacity in ${{ secrets.OCI_AD }}..."
+          
+          # 尝试创建实例
+          RESULT=$(oci compute instance launch \
+            --compartment-id "${{ secrets.OCI_TENANCY_OCID }}" \
+            --display-name "A1-Free-Tier" \
+            --shape "VM.Standard.A1.Flex" \
+            --shape-config '{"ocpus":4,"memory":24}' \
+            --availability-domain "${{ secrets.OCI_AD }}" \
+            --subnet-id "${{ secrets.OCI_SUBNET_OCID }}" \
+            --image-id "ocid1.image.oc1.ap-singapore-1.aaaaaaaab5y2xcmzq4fj3example" \
+            --ssh-public-key-file /tmp/ssh_public_key \
+            2>&1)
+          
+          echo "$RESULT"
+          
+          # 检查是否成功
+          if echo "$RESULT" | grep -q "id.*ocid1.instance"; then
+            echo "✅ 实例创建成功！"
+            echo "instance_id=$(echo "$RESULT" | grep -oP 'ocid1\.instance\.oc1\.[^"]+')" >> $GITHUB_OUTPUT
+          else
+            echo "❌ 容量不足或创建失败"
+            exit 1
+          fi
+
+      - name: Get instance info
+        if: steps.create-instance.outputs.instance_id
+        run: |
+          echo "实例 ID: ${{ steps.create-instance.outputs.instance_id }}"
+          oci compute instance get --instance-id "${{ steps.create-instance.outputs.instance_id }}"
